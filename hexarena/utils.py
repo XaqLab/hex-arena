@@ -180,6 +180,7 @@ def load_block_data(subject: str, session_id: str, block_idx: int) -> dict:
         - `gaze_xyz`: `(n_steps, 3)`. 3D coordinates of the monkey gaze.
         - `cues`: `(n_steps, 3)`. Color cue values for three boxes, ordered as
         'northeast' (0), 'northwest' (1), 'south' (2).
+        - `joystick`: `(n_steps, 2)`. Joystick control, used in human experiment.
         - `push_t`: `(n_pushes,)`. Time of push events.
         - `push_idx`: `(n_pushes,)`. Box index of each push, in [0, 3).
         - `push_flag`: `(n_pushes,)`. Whether a reward is obtained of each push.
@@ -233,7 +234,7 @@ def load_block_data(subject: str, session_id: str, block_idx: int) -> dict:
             if subject in HUMAN_SUBJECTS:
                 block_data[key][:, 1] = -block_data[key][:, 1] # upside down for human data
         if 'joystick' in block:
-            block_data['joystick'] = np.array(block['joystick']).squeeze()[mask]
+            block_data['joystick'] = np.array(block['joystick'])[mask]
         block_data['t'] = block_data['t'][mask]
         block_data['cues'] = np.stack([
             np.array(block['visualCueSignal'][f'box{i}']).squeeze() for i in [2, 3, 1]
@@ -259,7 +260,7 @@ def load_block_data(subject: str, session_id: str, block_idx: int) -> dict:
     return block_data
 
 
-def align_monkey_data(block_data: dict) -> None:
+def align_block_data(block_data: dict) -> None:
     r"""Rotates and flips data in space to have a fixed box order.
 
     Args

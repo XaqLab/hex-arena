@@ -4,7 +4,7 @@ from jarvis.utils import tqdm
 from irc.behavior import Episode
 
 from .. import STORE_DIR
-from ..utils import get_valid_blocks, load_block_data, align_monkey_data
+from ..utils import get_valid_blocks, load_block_data, align_block_data
 from .common import create_env
 
 
@@ -44,7 +44,7 @@ def main(
         block_data = load_block_data(subject, session_id, block_idx)
         for aligned in [False, True]:
             if aligned:
-                align_monkey_data(block_data)
+                align_block_data(block_data)
             data_id = '{}_{}-{:02d}_{}'.format(subject, session_id, block_idx, 'A' if aligned else 'R')
             env_data = env.convert_experiment_data(block_data)
             agt_states, _, obss, actions = env.extract_episode(env_data)
