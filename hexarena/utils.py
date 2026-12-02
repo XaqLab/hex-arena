@@ -6,6 +6,10 @@ import numpy as np
 from . import DATA_DIR
 from .alias import Array
 
+MONKEY_SUBJECTS = ['marco', 'dylan', 'viktor']
+HUMAN_SUBJECTS = ['H01', 'H02', 'H03', 'H04', 'H05', 'H06', 'H07', 'H08']
+
+
 def get_data_pth(subject: str) -> Path:
     r"""Returns mat file path.
 
@@ -20,24 +24,25 @@ def get_data_pth(subject: str) -> Path:
         Path to the mat file.
 
     """
-    data_pth = DATA_DIR/f'data_{subject}.mat'
+    if subject in MONKEY_SUBJECTS:
+        data_pth = DATA_DIR/f'data_{subject}.mat'
+    elif subject in HUMAN_SUBJECTS:
+        data_pth = DATA_DIR.parent/'humans_screen/data_humans_screen.mat'
+    else:
+        raise ValueError(f"Unrecognized subject '{subject}'")
     assert os.path.exists(data_pth), f"{data_pth} not found"
     return data_pth
 
 
 def get_valid_blocks(
     subject: str,
-    min_duration: float = 300.,
+    min_duration: float|None = None,
     min_pos_ratio: float = 0.,
     min_gaze_ratio: float = 0.,
     min_push: int = 2,
     min_reward: int = 5,
 ) -> dict[tuple[str, int], dict[str, int|float]]:
     r"""Returns information of valid blocks saved in the mat file.
-
-    For exponential schedule (Gamma shape 1), only blocks with time constants
-    '{15, 21, 35}' is valid. For Gamma schedule of shape 10, only blocks with
-    time constants '{7, 14, 21}' is valid.
 
     Args
     ----
@@ -50,7 +55,7 @@ def get_valid_blocks(
     min_gaze_ratio:
         Minimum valid data ratio for monkey gaze data.
     min_push:
-        Minimum number of pushes.
+        Minimum number of pushes on each box.
     min_reward:
         Minimum counts of collected rewards.
 
@@ -68,24 +73,25 @@ def get_valid_blocks(
         - 'gamma': float, shape parameter of Gamma distribution
 
     """
+    assert subject in MONKEY_SUBJECTS+HUMAN_SUBJECTS
+    if min_duration is None:
+        if subject in MONKEY_SUBJECTS:
+            min_duration = 300
+        if subject in HUMAN_SUBJECTS:
+            min_duration = 120
     with h5py.File(get_data_pth(subject), 'r') as f:
         num_sessions = len(f['session']['id'])
         block_infos = {}
         for s_idx in range(num_sessions):
-            if subject=='humans':
-                session_id = str(int(f[f['session']['id'][s_idx, 0]][:, 0].item()))
-            else:
-                session_id = ''.join([chr(c) for c in f[f['session']['id'][s_idx, 0]][:, 0]])
+            if subject in HUMAN_SUBJECTS and subject!=''.join([chr(c) for c in f[f['session']['subject'][s_idx, 0]][:, 0]]):
+                continue
+            session_id = ''.join([chr(c) for c in f[f['session']['id'][s_idx, 0]][:, 0]])
             blocks = f[f['session']['block'][s_idx, 0]]
             num_blocks = len(blocks['continuous'])
             for b_idx in range(num_blocks):
                 block = f[blocks['events'][b_idx][0]]
-                if subject=='humans':
-                    tic = np.array(block['tStart']).item()
-                    toc = np.array(block['tEnd']).item()
-                else:
-                    tic = np.array(block['tStartBeh'])[0, 0]
-                    toc = np.array(block['tEndBeh'])[0, 0]
+                tic = np.array(block['tStartBeh']).item()
+                toc = np.array(block['tEndBeh']).item()
                 duration = toc-tic
                 if duration<min_duration:
                     continue
@@ -93,9 +99,6 @@ def get_valid_blocks(
 
                 block = f[blocks['continuous'][b_idx][0]]
                 t = np.array(block['t']).squeeze()
-                dt_th = 0.01 if subject=='humans' else 0.001
-                if np.unique(np.diff(t)).std()>dt_th:
-                    continue
                 mask = t<=duration
                 pos_xyz = np.array(block['position']).squeeze()
                 if pos_xyz.shape==(len(t), 3):
@@ -125,6 +128,8 @@ def get_valid_blocks(
                     continue
 
                 block = f[blocks['params'][b_idx][0]]
+                if 'isExample' in block and np.array(block['isExample']).astype(bool).item():
+                    continue
                 kappas = np.array(block['kappa']).squeeze()
                 if np.any(np.isnan(kappas)) or len(np.unique(kappas))>1:
                     continue
@@ -133,9 +138,11 @@ def get_valid_blocks(
                 if np.any(np.isnan(taus)):
                     continue
                 gamma = np.array(block['gammaShape'])[0, 0].item()
-                if gamma==1. and set(taus)!=set([15., 21., 35.]):
-                    continue
-                if gamma==10. and set(taus)!=set([7., 14., 21.]):
+                if subject in MONKEY_SUBJECTS and (
+                    (gamma==1. and set(taus)!=set([15., 21., 35.]))
+                    or
+                    (gamma==10. and set(taus)!=set([7., 14., 21.]))
+                ):
                     continue
                 meta['gamma'] = gamma
 
@@ -143,7 +150,7 @@ def get_valid_blocks(
     return block_infos
 
 
-def load_monkey_data(subject: str, session_id: str, block_idx: int) -> dict:
+def load_block_data(subject: str, session_id: str, block_idx: int) -> dict:
     r"""Loads one block data from mat file.
 
     Compatible with data files prepared in May 2024, e.g. 'data_Marco.mat',
@@ -188,25 +195,29 @@ def load_monkey_data(subject: str, session_id: str, block_idx: int) -> dict:
     """
     block_data = {}
     with h5py.File(get_data_pth(subject), 'r') as f:
-        num_sessions = len(f['session']['id'])
         session_ids = []
+        num_sessions = len(f['session']['id'])
         for s_idx in range(num_sessions):
-            if subject=='humans':
-                _session_id = str(int(f[f['session']['id'][s_idx, 0]][:, 0].item()))
-            else:
-                _session_id = ''.join([chr(c) for c in f[f['session']['id'][s_idx, 0]][:, 0]])
+            _session_id = ''.join([chr(c) for c in f[f['session']['id'][s_idx, 0]][:, 0]])
             session_ids.append(_session_id)
-        session_idx = session_ids.index(session_id)
+        if subject in MONKEY_SUBJECTS:
+            session_idx = session_ids.index(session_id)
+        else:
+            subjects = []
+            for s_idx in range(num_sessions):
+                _subject = ''.join([chr(c) for c in f[f['session']['subject'][s_idx, 0]][:, 0]])
+                subjects.append(_subject)
+            session_idx = subjects.index(subject)
+            assert session_ids[session_idx]==session_id
         blocks = f[f['session']['block'][session_idx, 0]]
 
         block = f[blocks['events'][block_idx][0]]
-        if subject=='humans':
-            tic = np.array(block['tStart']).item()
-            toc = np.array(block['tEnd']).item()
-        else:
-            tic = np.array(block['tStartBeh'])[0, 0]
-            toc = np.array(block['tEndBeh'])[0, 0]
+        tic = np.array(block['tStartBeh']).item()
+        toc = np.array(block['tEndBeh']).item()
         duration = toc-tic
+        block_data['push_t'] = np.array(block['tPush']['all'], dtype=float).squeeze()
+        block_data['push_idx'] = (np.array(block['tPush']['id'], dtype=int).squeeze()+1)%3
+        block_data['push_flag'] = np.array(block['pushLogical']['all'], dtype=bool).squeeze()
 
         block = f[blocks['continuous'][block_idx][0]]
         block_data['t'] = np.array(block['t']).squeeze()
@@ -219,23 +230,14 @@ def load_monkey_data(subject: str, session_id: str, block_idx: int) -> dict:
                 block_data[key] = block_data[key][mask]
             else:
                 block_data[key] = np.full((mask.sum(), 3), fill_value=np.nan)
-        if subject!='humans': # field only exist for monkey data
-            block_data['eye_h'] = np.array(block['eyeH']).squeeze()
-            block_data['eye_v'] = np.array(block['eyeV']).squeeze()
-            for key in ['eye_h', 'eye_v']:
-                if block_data[key].shape==(len(block_data['t'],)):
-                    block_data[key] = block_data[key][mask]
-                else:
-                    block_data[key] = np.full((mask.sum(),), fill_value=np.nan)
+            if subject in HUMAN_SUBJECTS:
+                block_data[key][:, 1] = -block_data[key][:, 1] # upside down for human data
+        if 'joystick' in block:
+            block_data['joystick'] = np.array(block['joystick']).squeeze()[mask]
         block_data['t'] = block_data['t'][mask]
         block_data['cues'] = np.stack([
             np.array(block['visualCueSignal'][f'box{i}']).squeeze() for i in [2, 3, 1]
         ], axis=1)[mask]
-
-        block = f[blocks['events'][block_idx][0]]
-        block_data['push_t'] = np.array(block['tPush']['all'], dtype=float).squeeze()
-        block_data['push_idx'] = (np.array(block['tPush']['id'], dtype=int).squeeze()+1)%3
-        block_data['push_flag'] = np.array(block['pushLogical']['all'], dtype=bool).squeeze()
 
         block = f[blocks['params'][block_idx][0]]
         block_data['gamma_shape'] = np.array(block['gammaShape']).item()
@@ -244,14 +246,16 @@ def load_monkey_data(subject: str, session_id: str, block_idx: int) -> dict:
         assert len(np.unique(block_data['kappas']))==1, "Noise level should be the same for all boxes."
         tau2, tau0, tau1 = np.array(block['schedules']).squeeze()
         block_data['taus'] = np.array([tau0, tau1, tau2])
-        if 'rewardWaitTime' in block: # TODO infer rewardWaitTime for human data
-            intervals2 = np.array(block['rewardWaitTime']['box1']).squeeze()
-            intervals0 = np.array(block['rewardWaitTime']['box2']).squeeze()
-            intervals1 = np.array(block['rewardWaitTime']['box3']).squeeze()
+        if 'rewardWaitTime' in block:
+            intervals2 = np.array(block['rewardWaitTime']['box1']).reshape(-1)
+            intervals0 = np.array(block['rewardWaitTime']['box2']).reshape(-1)
+            intervals1 = np.array(block['rewardWaitTime']['box3']).reshape(-1)
+            if 'rewardWaitTimeInitial' in block:
+                t2, t0, t1 = np.array(block['rewardWaitTimeInitial']).squeeze()
+                intervals2 = np.array([t2, *intervals2])
+                intervals0 = np.array([t0, *intervals0])
+                intervals1 = np.array([t1, *intervals1])
             block_data['intervals'] = [intervals0, intervals1, intervals2]
-            for i in range(3):
-                if len(block_data['intervals'][i].shape)==0:
-                    block_data['intervals'][i] = block_data['intervals'][i].reshape((1,))
     return block_data
 
 

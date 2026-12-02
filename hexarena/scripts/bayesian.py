@@ -3,7 +3,7 @@ from jarvis.utils import tqdm
 from irc.manager import BayesianBeliefManager
 
 from .. import STORE_DIR
-from ..utils import get_valid_blocks, load_monkey_data, align_monkey_data
+from ..utils import get_valid_blocks, load_block_data, align_monkey_data
 from .common import create_env
 
 
@@ -49,7 +49,7 @@ def main(
     for session_id, block_idx in tqdm(block_ids, desc='Load data', unit='block'):
         data_id = f'{session_id}-{block_idx}'
         if manager.data_ids.get_key(data_id) is None:
-            block_data = load_monkey_data(subject, session_id, block_idx)
+            block_data = load_block_data(subject, session_id, block_idx)
             align_monkey_data(block_data)
             env_data = env.convert_experiment_data(block_data)
             agt_states, _, obss, actions = env.extract_episode(env_data)
