@@ -57,16 +57,16 @@ def main(
             env.boxes[i].tau = taus[perm[i]]
             if arena_resol is None:
                 for push_cost in spec['push_cost']:
-                    env.monkey.push_cost = push_cost
+                    env.agent.push_cost = push_cost
                     params.append(env.get_param())
             else:
                 for push_cost, turn_price, move_price, center_cost in product(
                     spec['push_cost'], spec['turn_price'], spec['move_price'], spec['center_cost'],
                 ):
-                    env.monkey.push_cost = push_cost
-                    env.monkey.turn_price = turn_price
-                    env.monkey.move_price = move_price
-                    env.monkey.center_cost = center_cost
+                    env.agent.push_cost = push_cost
+                    env.agent.turn_price = turn_price
+                    env.agent.move_price = move_price
+                    env.agent.center_cost = center_cost
                     params.append(env.get_param())
     rational(
         env, params, belief_mode='none', seeds=spec['seed'],

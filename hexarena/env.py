@@ -1,5 +1,6 @@
 import warnings
 import numpy as np
+from collections.abc import Sequence
 from gymnasium import Env
 from gymnasium.spaces import Discrete, Box, Dict
 from jarvis.config import Config
@@ -9,8 +10,8 @@ from matplotlib.animation import FuncAnimation
 from collections.abc import Sequence
 
 from .arena import Arena
-from .monkey import BaseMonkey, ArenaMonkey
-from .box import BaseFoodBox, PoissonBox
+from .agent import BaseAgent, ArenaAgent
+from .box import FoodBox
 from .color import get_cmap
 from .alias import EnvParam, Figure, Axes, Artist, Array
 from .utils import get_food_avails
@@ -19,20 +20,24 @@ from .utils import get_food_avails
 class BaseForagingEnv(Env):
     r"""Base class for a foraging environment with multiple boxes.
 
-    The environment contains multiple boxes each with its own dynamics, the
-    monkey needs to push the button to open a box for food and possibly afer
-    observing the color cue on boxes.
+    The environment contains three food boxes each with its own dynamics, the
+    agent needs to push the button to open a box for food. Optionally, color
+    cues are displayed on the boxes.
 
     Args
     ----
-    monkey:
-        Monkey instance or a dictionary to specify one.
+    taus:
+        Box qualities, i.e., the expected values of reward interval in seconds.
+        Lower value indicates a better box.
+    agent:
+        Agent instance or a dictionary to specify one.
     boxes:
-        The food boxes or a list of dictionaries to specify them.
+        The food boxes or a list of dictionaries to specify them. Box qualities
+        are overwritten by `taus`.
     dt:
         Time step size, in seconds.
     use_vision:
-        Whether visual feedback is used by the monkey.
+        Whether color cue is available to the agent.
     shared_param_names:
         Shared parameter names of boxes, this reduces the number of parameters
         of the environment.
@@ -40,38 +45,45 @@ class BaseForagingEnv(Env):
     """
 
     def __init__(self,
-        monkey: BaseMonkey|dict|None = None,
-        boxes: list[BaseFoodBox|dict|None]|None = None,
+        taus: Sequence[float],
+        agent: BaseAgent|dict|None = None,
+        boxes: list[FoodBox|dict|None]|None = None,
         dt: float = 1.,
         use_vision: bool = False,
-        shared_param_names: list[str]|None = None,
     ):
+        self.n_boxes = len(taus)
+        self.taus = np.array(sorted(taus))
         self.dt = dt
-        if shared_param_names is None:
-            shared_param_names = ['kappa']
-        self.shared_param_names = shared_param_names
+        # if shared_param_names is None:
+        #     shared_param_names = ['kappa']
+        # self.shared_param_names = shared_param_names
 
-        if isinstance(monkey, BaseMonkey):
-            self.monkey = monkey
+        if isinstance(agent, BaseAgent):
+            self.agent = agent
         else:
-            monkey = Config(monkey).fill({'_target_': 'hexarena.monkey.BaseMonkey'})
-            self.monkey: BaseMonkey = monkey.instantiate()
+            agent = Config(agent).fill({'_target_': 'hexarena.agent.BaseAgent'})
+            self.agent: BaseAgent = agent.instantiate()
+        if not use_vision:
+            self.agent.vis_field = None
 
-        self.n_boxes = 3 if boxes is None else len(boxes)
         if boxes is None:
             boxes = [None]*self.n_boxes
-        self.boxes: list[BaseFoodBox] = []
+        self.boxes: list[FoodBox] = []
         for i in range(self.n_boxes):
-            if isinstance(boxes[i], BaseFoodBox):
+            if isinstance(boxes[i], FoodBox):
                 box = boxes[i]
+                box.tau = float(self.taus[i])
+                box.dt = self.dt
             else:
-                box = Config(boxes[i]).fill({'_target_': 'hexarena.box.PoissonBox'})
-                box: BaseFoodBox = box.instantiate()
-            box.dt = self.dt
+                box = Config(boxes[i]).fill({'_target_': 'hexarena.box.FoodBox'})
+                box.update({'tau': float(self.taus[i]), 'dt': self.dt})
+                box: FoodBox = box.instantiate()
+            if not use_vision:
+                box.resol = None
             self.boxes.append(box)
         self.use_vision = use_vision
 
-        self.agt_space = self.monkey.state_space
+        self.agt_space = self.agent.state_space
         self.env_space = Dict({
             f'box_{i}': self.boxes[i].state_space for i in range(self.n_boxes)
         })
@@ -89,10 +101,10 @@ class BaseForagingEnv(Env):
         })
 
     def get_agt_state(self) -> tuple[int, int]:
-        return self.monkey.get_state()
+        return self.agent.get_state()
 
     def set_agt_state(self, state: tuple[int, int]) -> None:
-        self.monkey.set_state(state)
+        self.agent.set_state(state)
 
     def get_env_state(self) -> dict:
         return {
@@ -166,84 +178,26 @@ class BaseForagingEnv(Env):
         info = {
             'agt_state': agt_state, 'env_state': env_state, 'obs': obs,
         }
-        if np.all([box.cue_in_state for box in self.boxes]):
+        if self.use_vision:
             info['colors'] = np.stack([box.colors for box in self.boxes])
         return observation, info
 
-    # reward parameters
-    def get_param_r(self) -> EnvParam:
-        return self.monkey.get_param()
-    def set_param_r(self, param_r: EnvParam) -> None:
-        self.monkey.set_param(param_r)
-
-    # dynamics parameters
-    def get_param_d(self) -> EnvParam:
-        param_d = []
-        for name in self.shared_param_names:
-            val, *_ = self.boxes[0]._get_param(name)
-            param_d += val
-        for box in self.boxes:
-            for name in box.param_names:
-                if name not in self.shared_param_names:
-                    val, *_ = box._get_param(name)
-                    param_d += val
-        return param_d
-    def set_param_d(self, param_d: EnvParam) -> None:
-        c = 0
-        for name in self.shared_param_names:
-            val, *_ = self.boxes[0]._get_param(name)
-            n = len(val)
-            for box in self.boxes:
-                box._set_param(name, param_d[c:c+n])
-            c += n
-        for box in self.boxes:
-            for name in box.param_names:
-                if name not in self.shared_param_names:
-                    val, *_ = box._get_param(name)
-                    n = len(val)
-                    box._set_param(name, param_d[c:c+n])
-                    c += n
-
     def get_param(self) -> EnvParam:
-        r"""Returns environment parameters."""
-        param = self.get_param_r()+self.get_param_d()
-        return param
-    def set_param(self, param: EnvParam) -> None:
-        r"""Sets environment parameter."""
-        n = len(self.get_param_r())
-        self.set_param_r(param[:n])
-        self.set_param_d(param[n:])
+        return np.array([*self.taus, *self.agent.get_param()])
 
-    def param_bounds(self) -> tuple[EnvParam, EnvParam]:
-        r"""Returns lower and upper bound of environment parameters."""
-        low, high = self.monkey.param_bounds()
-        for name in self.shared_param_names:
-            _, _low, _high = self.boxes[0]._get_param(name)
-            low += _low
-            high += _high
-        for box in self.boxes:
-            for name in box.param_names:
-                if name not in self.shared_param_names:
-                    _, _low, _high = box._get_param(name)
-                    low += _low
-                    high += _high
-        return low, high
-
-    @property
-    def param_space(self) -> Box:
-        low, high = self.param_bounds()
-        return Box(low=np.array(low), high=np.aray(high))
+    def set_param(self, param) -> None:
+        self.taus = np.array(param[:3])
+        self.agent.set_param(param[3:])
 
     def reset(self, seed: int|None = None, options: dict|None = None) -> tuple[dict, dict]:
         r"""Resets environment."""
         if seed is not None:
             self.rng = np.random.default_rng(seed)
-        self.monkey.rng = self.rng
-        self.monkey.reset()
-        if np.all([box.tau_in_state for box in self.boxes]):
-            taus = self.rng.permutation([box.tau for box in self.boxes])
-            for i, box in enumerate(self.boxes):
-                box.tau = taus[i]
+        self.agent.rng = self.rng
+        self.agent.reset()
+        taus = self.rng.permutation(self.taus)
+        for i, box in enumerate(self.boxes):
+            box.tau = taus[i]
         for box in self.boxes:
             box.rng = self.rng
             box.reset()
@@ -353,20 +307,21 @@ class BaseForagingEnv(Env):
         """
         n_steps = len(env_data['push'])
         env_states = []
-        if np.all([isinstance(box, PoissonBox) for box in self.boxes]):
-            for t in range(n_steps+1):
-                env_state = {}
-                for i, box in enumerate(self.boxes):
-                    box_state = {'food': int(env_data['foods'][t, i])}
-                    if box.cue_in_state:
-                        box_state['cue'] = np.array([env_data['cues'][t, i]])
-                    env_state[f'box_{i}'] = box_state
-                    if box.tau_in_state:
-                        box_state['tau'] = np.array([box.tau])
-                env_states.append(env_state)
-        else:
-            raise NotImplementedError
-        return env_states
+        raise NotImplementedError
+        # if np.all([isinstance(box, PoissonBox) for box in self.boxes]):
+        #     for t in range(n_steps+1):
+        #         env_state = {}
+        #         for i, box in enumerate(self.boxes):
+        #             box_state = {'food': int(env_data['foods'][t, i])}
+        #             if box.cue_in_state:
+        #                 box_state['cue'] = np.array([env_data['cues'][t, i]])
+        #             env_state[f'box_{i}'] = box_state
+        #             if box.tau_in_state:
+        #                 box_state['tau'] = np.array([box.tau])
+        #         env_states.append(env_state)
+        # else:
+        #     raise NotImplementedError
+        # return env_states
 
     def _extract_obss(self, env_data: dict) -> list:
         r"""Extracts explicit observations from the coverted data.
@@ -417,13 +372,13 @@ class BanditForagingEnv(BaseForagingEnv):
 
     """
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.action_space = Discrete(self.n_boxes+1)
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
         # action==n_boxes is 'no push'
-        reward = self.monkey.step(action<self.n_boxes)
+        reward = self.agent.step(action<self.n_boxes)
         rewarded = False
         for i in range(self.n_boxes):
             _reward = self.boxes[i].step(action==i)
@@ -450,11 +405,12 @@ class ArenaForagingEnv(BaseForagingEnv):
 
     """
 
-    monkey: ArenaMonkey
+    agent: ArenaAgent
 
     def __init__(self,
         arena: Arena|dict|None = None,
-        monkey: ArenaMonkey|dict|None = None,
+        agent: ArenaAgent|dict|None = None,
+        vel_max: float = 1.0,
         **kwargs,
     ):
         if isinstance(arena, Arena):
@@ -463,18 +419,19 @@ class ArenaForagingEnv(BaseForagingEnv):
             arena = Config(arena).fill({'_target_': 'hexarena.arena.Arena'})
             self.arena: Arena = arena.instantiate()
 
-        if isinstance(monkey, dict) or monkey is None:
-            monkey = Config(monkey).fill({'_target_': 'hexarena.monkey.ArenaMonkey'})
-        monkey.arena = self.arena
-        super().__init__(monkey=monkey, **kwargs)
+        if isinstance(agent, dict) or agent is None:
+            agent = Config(agent).fill({'_target_': 'hexarena.agent.ArenaAgent'})
+        agent.arena = self.arena
+        super().__init__(agent=agent, **kwargs)
+        self.agent.vel_max = vel_max*self.dt
         assert self.arena.n_boxes==self.n_boxes
         for i in range(self.n_boxes):
             self.boxes[i].pos = self.arena.boxes[i]
-        self.action_space = self.monkey.action_space
+        self.action_space = self.agent.action_space
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
-        push, move = self.monkey.convert_action(action)
-        reward = self.monkey.step(push, move)
+        push, move = self.agent.decode_action(action)
+        reward = self.agent.step(push, move)
         rewarded = False
         for box in self.boxes:
             _reward = box.step(push and move==box.pos)
@@ -583,7 +540,7 @@ class ArenaForagingEnv(BaseForagingEnv):
         foods = np.stack(foods).astype(bool)
         push = []
         for action in actions:
-            _push, _move, _ = self.monkey.convert_action(action)
+            _push, _move, _ = self.monkey.decode_action(action)
             if _push:
                 push.append(self.arena.boxes.index(_move))
             else:
@@ -679,7 +636,7 @@ class ArenaForagingEnv(BaseForagingEnv):
         n_steps = len(env_data['push'])
         actions = []
         for t in range(n_steps):
-            actions.append(self.monkey.index_action(
+            actions.append(self.monkey.encode_action(
                 env_data['push'][t]>=0, agt_states[t+1]['pos'],
             ))
         actions = np.array(actions).astype(int)

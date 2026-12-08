@@ -20,7 +20,7 @@ class Arena:
     ----
     resol:
         Resolution of the hexagonal anchor grid. `resol=1` means only seven
-        anchors: six at the corner and one at the center.
+        anchors, six at the corner and one at the center.
 
     """
 
@@ -64,11 +64,11 @@ class Arena:
                     anchors.append((x, y))
         self.anchors: tuple[tuple[float, float]] = tuple(anchors)
 
-    def __repr__(self) -> str:
-        return "{}(resol={})".format(self.__class__.__name__, self.resol)
-
     def __str__(self) -> str:
         return f"Arena of size {self.resol} with {self.n_boxes} boxes"
+
+    def __repr__(self) -> str:
+        return "{}(resol={})".format(self.__class__.__name__, self.resol)
 
     @property
     def spec(self) -> dict:
