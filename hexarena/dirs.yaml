@@ -2,10 +2,10 @@
 # Relative path will be interpreted as to the root of repository
 data_dirs:
   - 'data'
-  - '/mnt/c/Projects.Data/foraging/from.Panos_Jun2024'
-  - '/mnt/d/Projects.Data/foraging/from.Panos_Jun2024'
+  - '/mnt/c/Projects.Data/monkey-foraging'
+  - '/mnt/d/Projects.Data/monkey-foraging'
 # Directory of analysis results, will use the first one that exists. If none of
 # the folders exist, a new directory will be created for the first item.
 store_dirs:
   - 'store'
-  - '/mnt/d/WSL.Store/foraging'
+  - '/mnt/d/WSL.Store/monkey-foraging'

@@ -9,7 +9,7 @@ from .alias import Array, Axes, Artist
 
 
 class Arena:
-    r"""Class for the arena where the monkey forages for food.
+    r"""Class for the arena where the agent forages for food.
 
     The arena is hexagonal shape, with one of corners at coordinate (1, 0).
     Multiple anchors will be defined to discretize the space. Anchors form a
@@ -28,11 +28,8 @@ class Arena:
         resol: int = 2,
     ):
         self.resol = resol
-        assert self.resol%2==0, (
-            "'resol' needs to be an even number to allocate anchors on the center of walls."
-        )
 
-        self.n_boxes = 3
+        self.n_boxes = 3 if self.resol%2==0 else 0
         self.n_tiles = 3*self.resol**2+3*self.resol+1
         anchors = []
         self.corners: list[int] = []
@@ -55,7 +52,7 @@ class Arena:
                         self.outers.append(t_idx)
                         if k==0:
                             self.corners.append(t_idx)
-                        elif j%2==0 and k==self.resol//2:
+                        elif j%2==0 and k==self.resol//2 and self.n_boxes>0:
                             self.boxes.append(t_idx)
                     else:
                         self.inners.append(t_idx)
@@ -257,3 +254,56 @@ class Arena:
         d = ((np.array(xy)-np.array(self.anchors))**2).sum(axis=1)**0.5
         s_idx = np.argmin(d)
         return s_idx
+
+
+def discretize_trajectory(
+    ts: Array, xys: Array, dt: float = 0.2, radius: float = 140,
+    resol: int = 2, edges: bool = True,
+):
+    r"""Discretize a continuous trajectory in time and space.
+
+    Args
+    ----
+    ts: float, `(n_samples,)`
+        Time stamps of data samples.
+    xys: float, `(n_samples, 2)`
+        Coordinates of a trajectory.
+    dt:
+        Time step size, in the same unit of `ts`.
+    radius:
+        Radius of the arena, i.e., distance of one corner to the center, in the
+        same unit of `xys`. The default value is for data collected on Nov 2026.
+    resol:
+        Spatial resolution of the hexagonal arena, see `Arena` for more details.
+    edges:
+        Whether to return snapshots at time bin edges (``True``) or an average
+        within each time bin (``False``).
+
+    Returns
+    -------
+    pos_idxs: int, `(n_steps+1, 2)` or `(n_steps, 2)`
+        The tile index at time bin edges or the average within each time bin
+        depending on `edges` value.
+
+    """
+    assert np.all(np.diff(ts)>0), "Time stamps should be in ascending order."
+
+    # discretize in time
+    n_steps = int(np.floor((ts.max()-ts.min())/dt))
+    _xys = []
+    if edges:
+        for i in range(n_steps+1):
+            tic = ts.min()+dt*i
+            _xys.append(xys[(ts>=tic).nonzero()[0].min()])
+    else:
+        for i in range(n_steps):
+            tic = ts.min()+dt*i
+            toc = ts.min()+dt*(i+1)
+            _xys.append(xys[(ts>=tic)&(ts<toc)].mean(axis=0))
+    xys = np.array(_xys)/radius
+
+    # discretize in space
+    arena = Arena(resol)
+    ds = ((xys[:, None]-np.array(arena.anchors))**2).sum(axis=2)
+    pos_idxs = np.argmin(ds, axis=1)
+    return pos_idxs

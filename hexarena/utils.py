@@ -7,7 +7,10 @@ from . import DATA_DIR
 from .alias import Array
 
 MONKEY_SUBJECTS = ['marco', 'dylan', 'viktor']
-HUMAN_SUBJECTS = ['H01', 'H02', 'H03', 'H04', 'H05', 'H06', 'H07', 'H08']
+HUMAN_SUBJECTS = [
+    'H01', 'H02', 'H03', 'H04', 'H05', 'H06', 'H07', 'H08',
+    'H09', 'H10', 'H11', 'H12', 'H13', 'H14',
+]
 
 
 def get_data_pth(subject: str) -> Path:
@@ -25,9 +28,9 @@ def get_data_pth(subject: str) -> Path:
 
     """
     if subject in MONKEY_SUBJECTS:
-        data_pth = DATA_DIR/f'data_{subject}.mat'
+        data_pth = DATA_DIR/'monkeys_arena'/f'data_{subject}.mat'
     elif subject in HUMAN_SUBJECTS:
-        data_pth = DATA_DIR.parent/'humans_screen/data_humans_screen.mat'
+        data_pth = DATA_DIR/'humans_screen/data_humans_screen.mat'
     else:
         raise ValueError(f"Unrecognized subject '{subject}'")
     assert os.path.exists(data_pth), f"{data_pth} not found"
@@ -39,7 +42,7 @@ def get_valid_blocks(
     min_duration: float|None = None,
     min_pos_ratio: float = 0.,
     min_gaze_ratio: float = 0.,
-    min_push: int = 2,
+    min_push_per_box: int = 2,
     min_reward: int = 5,
 ) -> dict[tuple[str, int], dict[str, int|float]]:
     r"""Returns information of valid blocks saved in the mat file.
@@ -119,13 +122,14 @@ def get_valid_blocks(
 
                 block = f[blocks['events'][b_idx][0]]
                 pushes = np.array(block['tPush']['id'], dtype=int).squeeze()
-                flags = np.array(block['pushLogical']['all'], dtype=bool).squeeze()
-                meta.update({
-                    'push': min([(pushes==i).sum().item() for i in range(1, 4)]),
-                    'reward': np.sum(flags).item(),
-                })
-                if meta['push']<min_push or meta['reward']<min_reward:
+                if min([(pushes==i).sum().item() for i in range(1, 4)])<min_push_per_box:
                     continue
+                flags = np.array(block['pushLogical']['all'], dtype=bool).squeeze()
+                if flags.sum()<min_reward:
+                    continue
+                meta.update({
+                    'push': len(pushes), 'reward': np.sum(flags).item(),
+                })
 
                 block = f[blocks['params'][b_idx][0]]
                 if 'isExample' in block and np.array(block['isExample']).astype(bool).item():
@@ -233,6 +237,7 @@ def load_block_data(subject: str, session_id: str, block_idx: int) -> dict:
                 block_data[key] = np.full((mask.sum(), 3), fill_value=np.nan)
             if subject in HUMAN_SUBJECTS:
                 block_data[key][:, 1] = -block_data[key][:, 1] # upside down for human data
+        block_data['gaze_xyz'][(block_data['gaze_xyz'][:, :2]**2).sum(axis=1)>(block_data['pos_xyz'][:, :2]**2).sum(axis=1).max()] = np.nan
         if 'joystick' in block:
             block_data['joystick'] = np.array(block['joystick'])[mask]
         block_data['t'] = block_data['t'][mask]
@@ -266,7 +271,7 @@ def align_block_data(block_data: dict) -> None:
     Args
     ----
     block_data:
-        Data directly read from mat file using `load_monkey_data`. All
+        Data directly read from mat file using `load_block_data`. All
         information regarding spatial coordinates and box identity will be
         properly transformed so that box 0 is the worst box (e.g. tau=35) and
         box 2 is the best (e.g. tau=15).
@@ -276,6 +281,8 @@ def align_block_data(block_data: dict) -> None:
         t = np.array([[np.cos(theta), np.sin(theta)], [-np.sin(theta), np.cos(theta)]])
         xy = np.matmul(xy, t)
         return xy
+    if 'joystick' in block_data:
+        raise NotImplementedError
     tau_2, tau_1, tau_0 = np.sort(block_data['taus'])
     keys = ['pos_xyz', 'head_xyz', 'gaze_xyz']
     if tuple(block_data['taus'])==(tau_0, tau_1, tau_2):
