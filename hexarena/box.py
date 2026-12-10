@@ -138,7 +138,7 @@ class FoodBox:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self.drawn = self.draw()
-        self.timer = 0
+        self.timer = 0.
         self.render()
 
     def step(self, push: bool) -> float:
@@ -162,3 +162,35 @@ class FoodBox:
             self.timer += self.dt
             self.render()
         return reward
+
+    def extract_states(self, n_steps: int, push_t: Array, drawns: Array):
+        r"""Returns box states for each time step.
+
+        Args
+        ----
+        n_steps:
+            Number time steps of an episode.
+        push_t: float, `(n_pushes,)`
+            Time of each push actions.
+        drawns: float, `(n_pushes+1,)`
+            Drawn reward intervals after each push. The first value is at
+            episode reset.
+
+        Returns
+        -------
+        states:
+            Box state at each time step, with the push action assumed to happen
+            at the end of each step.
+
+        """
+        self.drawn, self.timer = float(drawns[0]), 0.
+        states = [self.get_state()]
+        k = 0 # index of next push
+        for i in range(n_steps):
+            while k<len(push_t) and push_t[k]<=i*self.dt:
+                self.drawn = float(drawns[k+1])
+                self.timer = -self.dt # offset
+                k += 1
+            self.timer += self.dt
+            states.append(self.get_state())
+        return states
