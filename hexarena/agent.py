@@ -2,6 +2,7 @@ import numpy as np
 from collections.abc import Iterable
 from gymnasium.spaces import Discrete, Dict
 from jarvis.config import Config
+from jarvis.utils import cls_name
 
 from .arena import Arena
 from .alias import Array, EnvParam
@@ -55,7 +56,7 @@ class BaseAgent:
     @property
     def spec(self) -> dict:
         return {
-            '_target_': 'hexarena.agent.BaseAgent',
+            '_target_': cls_name(self),
             'time_cost': self.time_cost,
             'push_cost': self.push_cost,
             'vis_field': self.vis_field,
@@ -64,7 +65,7 @@ class BaseAgent:
     def reset(self) -> None:
         ...
 
-    def step(self, push: bool) -> float:
+    def interact(self, push: bool) -> float:
         r"""Monkey acts for one step.
 
         Args
@@ -130,8 +131,36 @@ class BaseAgent:
         assert len(state)==0
 
 
+class BanditAgent(BaseAgent):
+    r"""Class for an agent doing multi-arm bandit task.
+
+    Args
+    ----
+    n_boxes:
+        Number of food boxes.
+
+    """
+
+    def __init__(self,
+        *,
+        n_boxes: int = 3,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.n_boxes = n_boxes
+        self.action_space = Discrete(n_boxes+1)
+
+    @property
+    def spec(self) -> dict:
+        spec = super().spec
+        spec.update({
+            'n_boxes': self.n_boxes,
+        })
+        return spec
+
+
 class ArenaAgent(BaseAgent):
-    r"""Class for the agent in an arena.
+    r"""Class for an agent in an arena.
 
     Args
     ----
@@ -272,7 +301,7 @@ class ArenaAgent(BaseAgent):
             action = move
         return action
 
-    def step(self, push: bool, move: int) -> float:
+    def interact(self, push: bool, move: int) -> float:
         r"""Monkey acts for one step.
 
         Args
@@ -289,7 +318,7 @@ class ArenaAgent(BaseAgent):
 
         """
         # time cost and push cost
-        reward = super().step(push)
+        reward = super().interact(push)
         pos_next = move
         # TODO compute turning cost
         dr_0 = np.array(self.arena.anchors[self.pos_now])-np.array(self.arena.anchors[self.pos_last])

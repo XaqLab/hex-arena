@@ -1,16 +1,18 @@
 import warnings
 import numpy as np
+from math import factorial
 from collections.abc import Sequence
 from gymnasium import Env
 from gymnasium.spaces import Discrete, Box, Dict
 from jarvis.config import Config
+from jarvis.utils import cls_name
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 
 from collections.abc import Sequence
 
 from .arena import Arena
-from .agent import BaseAgent, ArenaAgent
+from .agent import BaseAgent, BanditAgent, ArenaAgent
 from .box import FoodBox
 from .color import get_cmap
 from .alias import EnvParam, Figure, Axes, Artist, Array
@@ -36,63 +38,76 @@ class BaseForagingEnv(Env):
         are overwritten by `taus`.
     dt:
         Time step size, in seconds.
+    shuffle_box:
+        Whether boxes are shuffled at the beginning of an episode.
     use_vision:
         Whether color cue is available to the agent.
-    shared_param_names:
-        Shared parameter names of boxes, this reduces the number of parameters
-        of the environment.
 
     """
 
+    agent: BaseAgent
+
     def __init__(self,
         taus: Sequence[float],
-        agent: BaseAgent|dict|None = None,
-        boxes: list[FoodBox|dict|None]|None = None,
+        *,
+        boxes: list[FoodBox|dict|None]|dict|None = None,
         dt: float = 1.,
+        shuffle_box: bool = True,
         use_vision: bool = False,
     ):
         self.n_boxes = len(taus)
-        self.taus = np.array(sorted(taus))
+        self.taus = [float(tau) for tau in taus]
         self.dt = dt
-        # if shared_param_names is None:
-        #     shared_param_names = ['kappa']
-        # self.shared_param_names = shared_param_names
+        self.shuffle_box = shuffle_box
+        self.use_vision = use_vision
 
-        if isinstance(agent, BaseAgent):
-            self.agent = agent
+        if isinstance(boxes, list):
+            assert len(boxes)==self.n_boxes
         else:
-            agent = Config(agent).fill({'_target_': 'hexarena.agent.BaseAgent'})
-            self.agent: BaseAgent = agent.instantiate()
-        if not use_vision:
-            self.agent.vis_field = None
-
-        if boxes is None:
-            boxes = [None]*self.n_boxes
+            boxes = [Config(boxes) for _ in range(self.n_boxes)]
         self.boxes: list[FoodBox] = []
         for i in range(self.n_boxes):
             if isinstance(boxes[i], FoodBox):
                 box = boxes[i]
-                box.tau = float(self.taus[i])
+                box.tau = self.taus[i]
                 box.dt = self.dt
             else:
                 box = Config(boxes[i]).fill({'_target_': 'hexarena.box.FoodBox'})
-                box.update({'tau': float(self.taus[i]), 'dt': self.dt})
+                box.update({'tau': self.taus[i], 'dt': self.dt})
                 box: FoodBox = box.instantiate()
             if not use_vision:
                 box.resol = None
             self.boxes.append(box)
-        self.use_vision = use_vision
 
-        self.agt_space = self.agent.state_space
         self.env_space = Dict({
             f'box_{i}': self.boxes[i].state_space for i in range(self.n_boxes)
         })
+        if shuffle_box:
+            self.env_space.spaces.update({
+                'permutation': Discrete(factorial(self.n_boxes)), # index of box order
+            })
+            self.permutation: int
+
         self.obs_space: Dict = Dict({'rewarded': Discrete(2)})
+        self.rewarded: bool
         if use_vision:
             self.obs_space.spaces.update({
-                'color': Box(-np.inf, np.inf, shape=(2,)),
+                'vision': Box(-np.inf, np.inf, shape=(2,)), # polar coordinates of seen color
             })
+            self.vision: tuple[int, int]
         self.rng = np.random.default_rng()
+
+    def __repr__(self) -> str:
+        r_strs = [f'{key}={val}' for key, val in self.spec.items() if key!='_target_']
+        return "{}({})".format(self.__class__.__name__, ', '.join(r_strs))
+
+    @property
+    def spec(self) -> dict:
+        return {
+            '_target_': cls_name(self),
+            'taus': self.taus, 'dt': self.dt,
+            'shuffle_box': self.shuffle_box, 'use_vision': self.use_vision,
+        }
 
     @property
     def observation_space(self) -> Dict:
@@ -107,25 +122,22 @@ class BaseForagingEnv(Env):
         self.agent.set_state(state)
 
     def get_env_state(self) -> dict:
-        return {
+        state = {
             f'box_{i}': self.boxes[i].get_state() for i in range(self.n_boxes)
         }
+        if self.shuffle_box:
+            state['permutation'] = self.permutation
+        return state
 
     def set_env_state(self, state: dict) -> None:
         for i in range(self.n_boxes):
             self.boxes[i].set_state(state[f'box_{i}'])
+        if self.shuffle_box:
+            self.permutation = state['permutation']
+            self.reorder_boxes()
 
-    def get_obs(self, rewarded: bool) -> dict:
+    def get_obs(self) -> dict:
         r"""Returns observation of environment.
-
-        Besides whether it gets rewarded, the monkey gets color observation from
-        the box it is looking at. When the monkey is not looking at any box,
-        color observation `(0, 0)` will be returned instead.
-
-        Args
-        ----
-        rewarded:
-            Whether the monkey is rewarded at the current time step.
 
         Returns
         -------
@@ -134,18 +146,12 @@ class BaseForagingEnv(Env):
             - 'rewarded': binary variable of whether rewarded or not.
 
         """
-        obs = {'rewarded': int(rewarded)}
+        obs = {'rewarded': int(self.rewarded)}
         if self.use_vision:
-            ... # TODO add color observation
-            # box = next((box for box in self.boxes if self.monkey.gaze==box.pos), None)
-            # obs.update({
-            #     'color': np.array(
-            #         (0., 0.) if box is None else self.monkey.look(box.colors)
-            #     ),
-            # })
+            obs.update({'vision': self.vision})
         return obs
 
-    def _get_observation_and_info(self, rewarded: bool) -> tuple[dict, dict]:
+    def _get_observation_and_info(self) -> tuple[dict, dict]:
         r"""Returns observation and info for Gymnasium API.
 
         The method should be called at the end of `reset` or `step`.
@@ -173,7 +179,7 @@ class BaseForagingEnv(Env):
         """
         agt_state = self.get_agt_state()
         env_state = self.get_env_state()
-        obs = self.get_obs(rewarded)
+        obs = self.get_obs()
         observation = {**agt_state, **obs}
         info = {
             'agt_state': agt_state, 'env_state': env_state, 'obs': obs,
@@ -189,19 +195,38 @@ class BaseForagingEnv(Env):
         self.taus = np.array(param[:3])
         self.agent.set_param(param[3:])
 
+    @staticmethod
+    def _idx2perm(k: int, n: int) -> list[int]:
+        items = list(range(n))
+        order = []
+        for i in range(n-1, -1, -1):
+            fact = factorial(i)
+            idx, k = divmod(k, fact)
+            order.append(items.pop(idx))
+        return order
+
+    def reorder_boxes(self) -> None:
+        r"""Reorder boxes according to current permutation."""
+        order = self._idx2perm(self.permutation, self.n_boxes)
+        for i, box in enumerate(self.boxes):
+            box.tau = self.taus[order[i]]
+
     def reset(self, seed: int|None = None, options: dict|None = None) -> tuple[dict, dict]:
         r"""Resets environment."""
         if seed is not None:
             self.rng = np.random.default_rng(seed)
-        self.agent.rng = self.rng
-        self.agent.reset()
-        taus = self.rng.permutation(self.taus)
-        for i, box in enumerate(self.boxes):
-            box.tau = taus[i]
+        if self.shuffle_box:
+            self.permutation = self.rng.choice(factorial(self.n_boxes))
+            self.reorder_boxes()
         for box in self.boxes:
             box.rng = self.rng
             box.reset()
-        observation, info = self._get_observation_and_info(False) # no reward at reset
+        self.agent.rng = self.rng
+        self.agent.reset()
+        self.rewarded = False
+        if self.use_vision:
+            self.vision = (0., 0.)
+        observation, info = self._get_observation_and_info() # no reward at reset
         return observation, info
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
@@ -372,19 +397,41 @@ class BanditForagingEnv(BaseForagingEnv):
 
     """
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.action_space = Discrete(self.n_boxes+1)
+    def __init__(self,
+        taus: Sequence[float],
+        agent: BanditAgent|None = None,
+        **kwargs,
+    ):
+        super().__init__(taus, **kwargs)
+        if isinstance(agent, BanditAgent):
+            assert agent.n_boxes==self.n_boxes
+        else:
+            agent = Config(agent).fill({'_target_': 'hexarena.agent.BanditAgent'})
+            agent.update({'n_boxes': self.n_boxes})
+            agent = agent.instantiate()
+        self.agent: BanditAgent = agent
+        self.agt_space = Dict({})
+        if self.use_vision:
+            # {0, ..., n_boxes-1} for 'push', {n_boxes, ..., 2*n_boxes} for 'look'
+            self.action_space = Discrete(2*self.n_boxes+1)
+        else:
+            # {0, ..., n_boxes-1} for 'push', n_boxes for 'wait'
+            self.action_space = Discrete(self.n_boxes+1)
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
-        # action==n_boxes is 'no push'
-        reward = self.agent.step(action<self.n_boxes)
-        rewarded = False
+        push = action<self.n_boxes
+        reward = self.agent.interact(push)
+        self.rewarded = False
         for i in range(self.n_boxes):
             _reward = self.boxes[i].step(action==i)
             reward += _reward
-            rewarded |= _reward>0
-        observation, info = self._get_observation_and_info(rewarded)
+            self.rewarded |= _reward>0
+        if self.use_vision:
+            if action==2*self.n_boxes:
+                self.vision = (0., 0.)
+            else:
+                self.vision = self.agent.look(self.boxes[action%self.n_boxes].colors)
+        observation, info = self._get_observation_and_info()
         return observation, reward, False, False, info
 
     def extract_episode(self, env_data):
@@ -431,7 +478,7 @@ class ArenaForagingEnv(BaseForagingEnv):
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
         push, move = self.agent.decode_action(action)
-        reward = self.agent.step(push, move)
+        reward = self.agent.interact(push, move)
         rewarded = False
         for box in self.boxes:
             _reward = box.step(push and move==box.pos)

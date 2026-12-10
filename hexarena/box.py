@@ -36,7 +36,7 @@ class FoodBox:
 
     def __init__(self,
         tau: float,
-        alpha: float = 1.0,
+        alpha: float = 1.,
         *,
         cue_type: str = 'qual',
         # cue_in_state: bool = True,
