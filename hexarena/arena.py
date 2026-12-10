@@ -281,7 +281,7 @@ def discretize_trajectory(
 
     Returns
     -------
-    pos_idxs: int, `(n_steps+1, 2)` or `(n_steps, 2)`
+    pos_idxs: int, `(n_steps+1,)` or `(n_steps,)`
         The tile index at time bin edges or the average within each time bin
         depending on `edges` value.
 

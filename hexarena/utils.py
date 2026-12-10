@@ -199,6 +199,8 @@ def load_block_data(subject: str, session_id: str, block_idx: int) -> dict:
 
     """
     block_data = {}
+    if subject in HUMAN_SUBJECTS:
+        block_data['radius'] = 140.
     with h5py.File(get_data_pth(subject), 'r') as f:
         session_ids = []
         num_sessions = len(f['session']['id'])

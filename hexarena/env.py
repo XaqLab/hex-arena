@@ -11,10 +11,10 @@ from matplotlib.animation import FuncAnimation
 
 from collections.abc import Sequence
 
-from .arena import Arena
+from .arena import Arena, discretize_trajectory
 from .agent import BaseAgent, BanditAgent, ArenaAgent
 from .box import FoodBox
-from .color import get_cmap
+from .color import get_cmap, get_cue_array
 from .alias import EnvParam, Figure, Axes, Artist, Array
 from .utils import get_food_avails
 
@@ -31,8 +31,6 @@ class BaseForagingEnv(Env):
     taus:
         Box qualities, i.e., the expected values of reward interval in seconds.
         Lower value indicates a better box.
-    agent:
-        Agent instance or a dictionary to specify one.
     boxes:
         The food boxes or a list of dictionaries to specify them. Box qualities
         are overwritten by `taus`.
@@ -92,10 +90,20 @@ class BaseForagingEnv(Env):
         self.rewarded: bool
         if use_vision:
             self.obs_space.spaces.update({
-                'vision': Box(-np.inf, np.inf, shape=(2,)), # polar coordinates of seen color
+                'seen': Box(-np.inf, np.inf, shape=(2,)), # polar coordinates of seen color
             })
-            self.vision: tuple[int, int]
+            self.seen: tuple[int, int]
         self.rng = np.random.default_rng()
+
+    @property
+    def shuffle_box(self) -> bool:
+        return self._shuffle_box
+
+    @shuffle_box.setter
+    def shuffle_box(self, val: bool):
+        self._shuffle_box = bool(val)
+        if self._shuffle_box:
+            self.taus = sorted(self.taus)
 
     def __repr__(self) -> str:
         r_strs = [f'{key}={val}' for key, val in self.spec.items() if key!='_target_']
@@ -148,7 +156,7 @@ class BaseForagingEnv(Env):
         """
         obs = {'rewarded': int(self.rewarded)}
         if self.use_vision:
-            obs.update({'vision': self.vision})
+            obs.update({'seen': self.seen})
         return obs
 
     def _get_observation_and_info(self) -> tuple[dict, dict]:
@@ -211,6 +219,7 @@ class BaseForagingEnv(Env):
         for i, box in enumerate(self.boxes):
             box.tau = self.taus[order[i]]
 
+    SEEN_NULL = (0., 0.)
     def reset(self, seed: int|None = None, options: dict|None = None) -> tuple[dict, dict]:
         r"""Resets environment."""
         if seed is not None:
@@ -225,168 +234,151 @@ class BaseForagingEnv(Env):
         self.agent.reset()
         self.rewarded = False
         if self.use_vision:
-            self.vision = (0., 0.)
+            self.seen = self.SEEN_NULL
         observation, info = self._get_observation_and_info() # no reward at reset
         return observation, info
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
         raise NotImplementedError
 
-    def convert_experiment_data(self, block_data: dict) -> dict:
-        r"""Converts raw experiment data to sequences at discrete time steps.
+    def convert_block_data(self, block_data: dict):
+        r"""Converts raw experiment data to an episode.
 
         Args
         ----
         block_data:
-            One block of raw data loaded by `utils.load_monkey_data`.
-
-        Returns
-        -------
-        env_data:
-            A dictionary containing sequential data, with keys:
-            - `cues`: float, `(n_steps+1, n_boxes)`. Cue values in [0, 1] of
-            each box.
-            - `colors`: float, `(n_steps+1, n_boxes, height, width)`. 2D color
-            pattern on the food boxes.
-            - `push`: int, `(n_steps,)`. Index of the box pushed at each time
-            step. The values are in `[-1, n_boxes)` with ``-1`` for no push.
-            - `rewarded`: bool, `(n_steps+1,)`. Whether the monkey is rewarded
-            or not. The first element is always ``False`` corresponding to the
-            environment reset.
-            - `foods`: bool, `(n_steps+1, n_boxes)`. Food availability at each
-            time step for all boxes.
+            One block of raw data loaded by `utils.load_block_data`.
 
         """
-        t = block_data['t']
-        n_steps = int(np.floor(t.max()/self.dt))
+        env_states = self.extract_env_states(block_data)
+        agt_states = self.extract_agt_states(block_data)
+        obss = self.extract_obss(block_data)
+        actions = self.extract_actions(block_data)
+        return env_states, agt_states, obss, actions
 
-        # actual color movie is not saved, using independent cue array generated
-        # at each time step instead
-        self.reset(seed=0) # remove stochasticity of box 'get_colors' method
-        cues, colors = [], []
-        for i in range(n_steps+1):
-            cues.append(np.clip(block_data['cues'][t>=i*self.dt, :][0], a_min=0, a_max=0.999))
-            colors.append([])
-            for box, cue in zip(self.boxes, cues[-1]):
-                colors[-1].append(box.get_colors(cue))
-        cues = np.stack(cues) # (n_steps+1, n_boxes)
-        colors = np.array(colors, dtype=float) # (n_steps+1, n_boxes, height, width)
+    def extract_n_steps(self, block_data: dict) -> int:
+        n_steps = int(np.floor((block_data['t'].max()-block_data['t'].min())/self.dt))
+        return n_steps
 
-        # if mulitple pushes happen during one time step, verify they belong to the same box
-        push_t, push_idx = block_data['push_t'], block_data['push_idx']
-        push, rewarded = [], [False]
-        for i in range(n_steps):
-            t_idxs, = ((push_t>=i*self.dt)&(push_t<(i+1)*self.dt)).nonzero()
-            pushes = push_idx[t_idxs]
-            if len(pushes)==0: # no push
-                push.append(-1)
-                rewarded.append(False)
-            else:
-                if len(np.unique(pushes))>1:
-                    warnings.warn(
-                        f"Multiple boxes pushed at step {i}, only the last push will be recorded. "
-                        f"Consider using smaller time step (current dt={self.dt})."
-                    )
-                push.append(pushes[-1].item())
-                rewarded.append(np.any(block_data['push_flag'][t_idxs]))
-        push = np.array(push).astype(int)
-        rewarded = np.array(rewarded).astype(bool)
-
-        # food availability is inferred from the actual intervals
-        foods = []
-        for b_idx in range(self.n_boxes):
-            if block_data['gamma_shape']==1:
-                tau = block_data['taus'][b_idx].item()
-                first_rewarded = block_data['push_flag'][block_data['push_idx']==b_idx][0].item()
-            else:
-                tau, first_rewarded = None, None
-            if 'intervals' in block_data:
-                foods.append(get_food_avails(
-                    block_data['push_t'][block_data['push_idx']==b_idx],
-                    block_data['intervals'][b_idx], n_steps, dt=self.dt,
-                    tau=tau, first_rewarded=first_rewarded,
-                ))
-            else:
-                foods.append(np.full((n_steps,), fill_value=np.nan))
-        foods = np.stack(foods, axis=1)
-
-        env_data = {
-            'cues': cues, 'colors': colors,
-            'push': push, 'rewarded': rewarded, 'foods': foods,
-        }
-        return env_data
-
-    def _extract_env_states(self, env_data: dict) -> list:
-        r"""Extracts box states from the converted data.
-
-        Args
-        ----
-        env_data:
-            See `extract_episode` for more details.
-
-        Returns
-        -------
-        env_states:
-            A list of box states.
-
-        """
-        n_steps = len(env_data['push'])
+    def extract_env_states(self, block_data: dict):
+        r"""Extracts environment states from raw data."""
+        if self.shuffle_box:
+            for permutation in range(factorial(self.n_boxes)):
+                order = self._idx2perm(permutation, self.n_boxes)
+                if np.all(np.sort(block_data['taus'])[order]==block_data['taus']):
+                    break
+        n_steps = self.extract_n_steps(block_data)
+        box_states = [self.boxes[i].extract_states(
+            n_steps, block_data['push_t'][block_data['push_idx']==i]-block_data['t'].min(),
+            block_data['intervals'][i],
+        ) for i in range(self.n_boxes)]
         env_states = []
-        raise NotImplementedError
-        # if np.all([isinstance(box, PoissonBox) for box in self.boxes]):
-        #     for t in range(n_steps+1):
-        #         env_state = {}
-        #         for i, box in enumerate(self.boxes):
-        #             box_state = {'food': int(env_data['foods'][t, i])}
-        #             if box.cue_in_state:
-        #                 box_state['cue'] = np.array([env_data['cues'][t, i]])
-        #             env_state[f'box_{i}'] = box_state
-        #             if box.tau_in_state:
-        #                 box_state['tau'] = np.array([box.tau])
-        #         env_states.append(env_state)
-        # else:
-        #     raise NotImplementedError
-        # return env_states
+        for k in range(n_steps+1):
+            env_state = {f'box_{i}': box_states[i][k] for i in range(self.n_boxes)}
+            if self.shuffle_box:
+                env_state.update({'permutation': permutation})
+            env_states.append(env_state)
+        return env_states
 
-    def _extract_obss(self, env_data: dict) -> list:
-        r"""Extracts explicit observations from the coverted data.
+    def extract_vision(self, block_data: dict):
+        t = block_data['t']
+        cues = block_data['cues']
+        _, looks = self.extract_pushes_and_looks(block_data)
+        seens = [self.SEEN_NULL]
+        for i, look in enumerate(looks):
+            if look<self.n_boxes:
+                cue = cues[t>=i*self.dt][0, look]
+                seens.append(self.agent.look(get_cue_array(
+                    cue, size=self.boxes[look].resol, kappa=self.boxes[look].kappa,
+                )))
+            else:
+                seens.append(self.SEEN_NULL)
+        return seens
 
-        Args
-        ----
-        env_data:
-            See `extract_episode` for more details.
+    def extract_pushes(self, block_data: dict) -> Array:
+        r"""Extracts indices of the box pushed.
 
         Returns
         -------
-        obss:
-            A list of observations.
+        pushes: int, `(n_steps,)`
+            Indices of the boxes, where value 'n_boxes' represents no box is
+            pushed.
 
         """
-        n_steps = len(env_data['push'])
-        obss = [{'rewarded': int(env_data['rewarded'][t])} for t in range(n_steps+1)]
+        n_steps = self.extract_n_steps(block_data)
+        push_t = block_data['push_t']-block_data['t'].min()
+        push_idx = block_data['push_idx']
+        pushes = []
+        for i in range(n_steps):
+            mask = (push_t>=i*self.dt)&(push_t<(i+1)*self.dt)
+            if np.any(mask):
+                if len(np.unique(push_idx[mask]))>1:
+                    warnings.warn("Interaction with multiple boxes detected in ({:.1f}, {:.1f}) sec.".format(
+                        i*self.dt, (i+1)*self.dt,
+                    ))
+                pushes.append(push_idx[mask][-1])
+            else:
+                pushes.append(self.n_boxes)
+        pushes = np.array(pushes).astype(int)
+        return pushes
+
+    def extract_looks(self, block_data: dict) -> Array:
+        r"""Extracts indices of the box looked at.
+
+        A size 2 arena is used to discretize gaze data temporarily.
+
+        Returns
+        -------
+        looks: int, `(n_steps,)`
+            Indices of the boxes, where value 'n_boxes' represents no box is in
+            sight.
+
+        """
+        resol = 2
+        arena = Arena(resol)
+        pos_idxs = discretize_trajectory(
+            block_data['t'], block_data['gaze_xyz'][:, :2], resol=resol,
+            radius=block_data['radius'], edges=False, dt=self.dt,
+        )
+        looks = []
+        for pos_idx in pos_idxs:
+            if pos_idx in arena.boxes:
+                looks.append(arena.boxes.index(pos_idx))
+            else:
+                looks.append(self.n_boxes)
+        looks = np.array(looks).astype(int)
+        return looks
+
+    def extract_pushes_and_looks(self, block_data: dict) -> tuple[Array, Array]:
+        r"""Extracts indices of boxes pushed and looked at.
+
+        Eye movement is forced to be on the box if it is pushed.
+
+        """
+        pushes = self.extract_pushes(block_data)
+        looks = self.extract_looks(block_data)
+        mask = pushes<self.n_boxes
+        looks[mask] = pushes[mask]
+        return pushes, looks
+
+    def extract_vision(self, block_data: dict):
+        raise NotImplementedError
+
+    def extract_obss(self, block_data: dict):
+        n_steps = self.extract_n_steps(block_data)
+        push_t = block_data['push_t']-block_data['t'].min()
+        push_flag = block_data['push_flag']
+        obss = [{'rewarded': False}]
+        for i in range(n_steps):
+            mask = (push_t>=i*self.dt)&(push_t<(i+1)*self.dt)
+            obss.append({'rewarded': bool(np.any(mask) and np.any(push_flag[mask]))})
+        if self.use_vision:
+            seens = self.extract_vision(block_data)
+            for i in range(n_steps+1):
+                obss[i].update({'seen': seens[i]})
         return obss
 
-    def extract_episode(self, env_data: dict) -> tuple[list, list, list, Array]:
-        r"""Extracts an episode from the converted data.
-
-        Missing data will be filled in by certain strategy.
-
-        Args
-        ----
-        env_data:
-            A dictionary containing sequential data in one block, discretized
-            in time with time bin size `dt`, see `convert_experiment_data` for
-            more details.
-
-        Returns
-        -------
-        agt_states, env_states, obss: `(n_steps+1,)`
-            Each is a list of corresponding variable, as in `info` returned by
-            `reset` and `step`.
-        actions: int, `(n_steps,)`
-            Integers for action taken at each time step.
-
-        """
+    def extract_actions(self, block_data: dict):
         raise NotImplementedError
 
 
@@ -428,19 +420,25 @@ class BanditForagingEnv(BaseForagingEnv):
             self.rewarded |= _reward>0
         if self.use_vision:
             if action==2*self.n_boxes:
-                self.vision = (0., 0.)
+                self.seen = (0., 0.)
             else:
-                self.vision = self.agent.look(self.boxes[action%self.n_boxes].colors)
+                self.seen = self.agent.look(self.boxes[action%self.n_boxes].colors)
         observation, info = self._get_observation_and_info()
         return observation, reward, False, False, info
 
-    def extract_episode(self, env_data):
-        n_steps = len(env_data['push'])
+    def extract_agt_states(self, block_data):
+        n_steps = self.extract_n_steps(block_data)
         agt_states = [{} for _ in range(n_steps+1)]
-        env_states = self._extract_env_states(env_data)
-        obss = self._extract_obss(env_data)
-        actions = np.mod(env_data['push'], self.n_boxes+1).astype(int)
-        return agt_states, env_states, obss, actions
+        return agt_states
+
+    def extract_actions(self, block_data: dict) -> Array:
+        pushes, looks = self.extract_pushes_and_looks(block_data)
+        if self.use_vision:
+            actions = looks+self.n_boxes
+            actions[pushes<self.n_boxes] = pushes[pushes<self.n_boxes]
+        else:
+            actions = pushes
+        return actions
 
 
 class ArenaForagingEnv(BaseForagingEnv):
