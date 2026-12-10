@@ -257,22 +257,22 @@ class Arena:
 
 
 def discretize_trajectory(
-    ts: Array, xys: Array, dt: float = 0.2, radius: float = 140,
+    t: Array, xy: Array, dt: float = 0.2, radius: float = 140,
     resol: int = 2, edges: bool = True,
 ):
     r"""Discretize a continuous trajectory in time and space.
 
     Args
     ----
-    ts: float, `(n_samples,)`
+    t: float, `(n_samples,)`
         Time stamps of data samples.
-    xys: float, `(n_samples, 2)`
+    xy: float, `(n_samples, 2)`
         Coordinates of a trajectory.
     dt:
-        Time step size, in the same unit of `ts`.
+        Time step size, in the same unit of `t`.
     radius:
         Radius of the arena, i.e., distance of one corner to the center, in the
-        same unit of `xys`. The default value is for data collected on Nov 2026.
+        same unit of `xy`. The default value is for data collected on Nov 2026.
     resol:
         Spatial resolution of the hexagonal arena, see `Arena` for more details.
     edges:
@@ -286,24 +286,24 @@ def discretize_trajectory(
         depending on `edges` value.
 
     """
-    assert np.all(np.diff(ts)>0), "Time stamps should be in ascending order."
+    assert np.all(np.diff(t)>0), "Time stamps should be in ascending order."
 
     # discretize in time
-    n_steps = int(np.floor((ts.max()-ts.min())/dt))
-    _xys = []
+    n_steps = int(np.floor((t.max()-t.min())/dt))
+    _xy = []
     if edges:
         for i in range(n_steps+1):
-            tic = ts.min()+dt*i
-            _xys.append(xys[(ts>=tic).nonzero()[0].min()])
+            tic = t.min()+dt*i
+            _xy.append(xy[(t>=tic).nonzero()[0].min()])
     else:
         for i in range(n_steps):
-            tic = ts.min()+dt*i
-            toc = ts.min()+dt*(i+1)
-            _xys.append(xys[(ts>=tic)&(ts<toc)].mean(axis=0))
-    xys = np.array(_xys)/radius
+            tic = t.min()+dt*i
+            toc = t.min()+dt*(i+1)
+            _xy.append(xy[(t>=tic)&(t<toc)].mean(axis=0))
+    xy = np.array(_xy)/radius
 
     # discretize in space
     arena = Arena(resol)
-    ds = ((xys[:, None]-np.array(arena.anchors))**2).sum(axis=2)
-    pos_idxs = np.argmin(ds, axis=1)
+    d2 = ((xy[:, None]-np.array(arena.anchors))**2).sum(axis=2)
+    pos_idxs = np.argmin(d2, axis=1)
     return pos_idxs
