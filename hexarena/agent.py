@@ -62,8 +62,10 @@ class BaseAgent:
             'vis_field': self.vis_field,
         }
 
-    def reset(self) -> None:
-        ...
+    def reset(self, seed: int|None = None) -> None:
+        r"""Resets the agent state."""
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
 
     def interact(self, push: bool) -> float:
         r"""Monkey acts for one step.
@@ -124,11 +126,15 @@ class BaseAgent:
         for i, param_name in enumerate(self.param_names):
             setattr(self, param_name, float(param[i]))
 
-    def get_state(self) -> dict:
-        return {}
+    def get_state(self) -> dict[str, int]:
+        r"""Returns the agent state."""
+        state = {k: getattr(self, k) for k in self.state_space.keys()}
+        return state
 
-    def set_state(self, state: dict) -> None:
-        assert len(state)==0
+    def set_state(self, state: dict[str, int]) -> None:
+        r"""Sets the agent state."""
+        for k in self.state_space.keys():
+            setattr(self, k, state[k])
 
 
 class BanditAgent(BaseAgent):
@@ -164,48 +170,39 @@ class ArenaAgent(BaseAgent):
 
     Args
     ----
-    arena:
-        The arena in which the agent performs the task. The radius of the arena
-        circumcircle is 1.
+    arena_resol:
+        Resolution of the arena.
+    joystick_resol:
+        Resolution of a virtual arena for discretizing joystick controls.
+    move_price:
+        Movement cost of the outer ring of joystick controls. The cost decreases
+        linearly to 0 towards the center.
 
     """
 
-    pos_now: int    # position of the agent in the arena, [0, n_tiles)
-    pos_last: int   # last position of the agent in the arena
+    pos: int    # position of the agent in the arena, [0, n_tiles)
 
     def __init__(self,
-        arena: Arena|dict|None = None,
         *,
-        turn_price: float = 0.1,
+        arena_resol: int = 2,
+        joystick_resol: int = 1,
         move_price: float = 1.0,
-        vel_max: float = 1.,
-        center_cost: float = 0.0,
         **kwargs,
     ):
         super().__init__(**kwargs)
-        if arena is None or isinstance(arena, dict):
-            arena = Config(arena)
-            arena._target_ = 'hexarena.arena.Arena'
-            arena = arena.instantiate()
-        self.arena: Arena = arena
-        self.turn_price = turn_price
+        self.arena_resol = arena_resol
+        self.joystick_resol = joystick_resol
         self.move_price = move_price
-        self.vel_max = vel_max
-        self.center_cost = center_cost
+        self.arena = Arena(self.arena_resol)
+        self.joystick = Arena(self.joystick_resol)
+        self.n_boxes = self.arena.n_boxes
 
         self.state_space = Dict({
-            'pos_now': Discrete(self.arena.n_tiles),
-            'pos_last': Discrete(self.arena.n_tiles),
+            'pos': Discrete(self.arena.n_tiles),
         })
-        self.action_space = Discrete(self.arena.n_tiles+self.arena.n_boxes) # (push, move)
         self.param_bounds.update({
-            'turn_price': (0, np.inf),
             'move_price': (0, np.inf),
-            'center_cost': (0, np.inf),
         })
-
-        rs = (np.array(self.arena.anchors)**2).sum(axis=1)**0.5
-        self.stay_costs = self.center_cost*(1-rs)
 
     def __str__(self) -> str:
         arena_str = str(self.arena)
@@ -217,32 +214,13 @@ class ArenaAgent(BaseAgent):
         spec = super().spec
         spec.update({
             '_target_': 'hexarena.agent.ArenaAgent',
-            'turn_price': self.turn_price,
             'move_price': self.move_price,
-            'center_cost': self.center_cost,
         })
         return spec
 
     def reset(self, seed: int|None = None) -> None:
-        r"""Resets the agent state.
-
-        Put the monkey on the outer region randomly.
-
-        """
-        if seed is not None:
-            self.rng = np.random.default_rng(seed)
-        self.pos_now = self.rng.choice(self.arena.n_tiles)
-        self.pos_last = self.pos_now
-
-    def get_state(self) -> dict[str, int]:
-        r"""Returns the agent state."""
-        state = {k: getattr(self, k) for k in self.state_space.keys()}
-        return state
-
-    def set_state(self, state: dict[str, int]) -> None:
-        r"""Sets the agent state."""
-        for k in self.state_space.keys():
-            setattr(self, k, state[k])
+        super().reset(seed)
+        self.pos = 0
 
     def _direction(self, end: int, start: int) -> float|None:
         if end==start:
@@ -301,39 +279,15 @@ class ArenaAgent(BaseAgent):
             action = move
         return action
 
-    def interact(self, push: bool, move: int) -> float:
-        r"""Monkey acts for one step.
-
-        Args
-        ----
-        push, move:
-            See `decode_action` for more details.
+    def move(self, control: int) -> float:
+        r"""Moves to new position.
 
         Returns
         -------
-        reward:
-            Endogenous reward to the agent, i.e. the summation of time cost,
-            push cost, turning cost, moving cost and staying cost. Typically a
-            negative number.
+        move_cost:
+            Movement cost determined by `control`.
 
         """
-        # time cost and push cost
-        reward = super().interact(push)
-        pos_next = move
-        # TODO compute turning cost
-        dr_0 = np.array(self.arena.anchors[self.pos_now])-np.array(self.arena.anchors[self.pos_last])
-        theta_0 = np.arctan2(dr_0[1], dr_0[0]) if np.any(dr_0!=0) else None
-        dr_1 = np.array(self.arena.anchors[pos_next])-np.array(self.arena.anchors[self.pos_now])
-        theta_1 = np.arctan2(dr_1[1], dr_1[0]) if np.any(dr_1!=0) else None
-        if not (theta_0 is None or theta_1 is None):
-            delta = np.mod(theta_0-theta_1+np.pi, 2*np.pi)-np.pi
-            delta = np.abs(delta)/np.pi
-            reward -= self.turn_price*delta
-        # compute moving cost
-        reward -= self.move_price*((dr_1**2).sum()/self.vel_max**2)**2
-        # staying cost
-        reward -= self.stay_costs[pos_next]
-
-        self.pos_last = self.pos_now
-        self.pos_now = pos_next
-        return float(reward)
+        # TODO update self.pos
+        move_cost = self.move_price*float((np.array(self.joystick.anchors[control])**2).sum()**0.5)
+        return move_cost

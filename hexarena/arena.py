@@ -293,14 +293,22 @@ def discretize_trajectory(
     _xy = []
     if edges:
         for i in range(n_steps+1):
-            tic = t.min()+dt*i
-            _xy.append(xy[(t>=tic).nonzero()[0].min()])
+            mask = (t-t.min())>=i*dt
+            _xy.append(xy[mask][0])
     else:
         for i in range(n_steps):
-            tic = t.min()+dt*i
-            toc = t.min()+dt*(i+1)
-            _xy.append(xy[(t>=tic)&(t<toc)].mean(axis=0))
+            mask = ((t-t.min())>=i*dt)&((t-t.min())<(i+1)*dt)
+            if np.any(mask):
+                _xy.append(np.nanmean(xy[mask], axis=0))
+            else:
+                _xy.append(np.full(2, fill_value=np.nan))
     xy = np.array(_xy)/radius
+    mask = np.any(np.isnan(xy), axis=1)
+    if mask[0]:
+        i = (~mask).nonzero()[0][0]
+        xy[0] = xy[i]
+    for i in mask[1:].nonzero()[0]+1:
+        xy[i] = xy[i-1]
 
     # discretize in space
     arena = Arena(resol)
