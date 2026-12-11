@@ -238,15 +238,27 @@ class BaseForagingEnv(Env):
         return observation, info
 
     def decode_action(self, action: int) -> dict[str, int]:
+        r"""Decodes integer action to intepretable variables.
+
+        Returns
+        -------
+        A dictionary with keys:
+        'push': int
+            Value in {0, ..., n_boxes} for the pushed box index, 'n_boxes' means
+            no box is pushed.
+        'look': int, optional
+            Value in {0, ..., n_boxes} for the looked at box index, 'n_boxes'
+            means no box in sight.
+
+        """
         raise NotImplementedError
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
+        reward = -self.agent.time_cost
         _action = self.decode_action(action)
-        push = _action['push']
-        reward = self.agent.interact(push)
         self.rewarded = False
         for i in range(self.n_boxes):
-            _reward = self.boxes[i].step(push==i)
+            _reward = self.boxes[i].step(_action['push']==i)
             reward += _reward
             self.rewarded |= _reward>0
         if self.use_vision:
@@ -473,39 +485,42 @@ class ArenaForagingEnv(BaseForagingEnv):
 
         for i in range(self.n_boxes):
             self.boxes[i].pos = self.arena.boxes[i]
-        n_controls = self.agent.joystick.n_tiles
         if self.use_vision:
-            # {0, ..., n_boxes-1} for 'push', the rest for ('control', 'look')
-            self.action_space = Discrete(self.n_boxes+n_controls*(self.n_boxes+1))
+            # {0, ..., n_controls*(n_boxes+1)-1} for ('control' and 'look'), the last for 'push'
+            self.action_space = Discrete(self.n_controls*(self.n_boxes+1)+1)
         else:
-            # {0, ..., n_boxes-1} for 'push', the rest for 'control'
-            self.action_space = Discrete(self.n_boxes+n_controls)
+            # {0, ..., n_controls-1} for 'control', the last for 'push'
+            self.action_space = Discrete(self.n_controls+1)
+
+    @property
+    def n_controls(self) -> int:
+        return self.agent.joystick.n_tiles
 
     def decode_action(self, action: int) -> dict[str, int]:
-        r"""Decodes integer action.
+        r"""Decodes integer action to intepretable variables.
 
         Returns
         -------
-        push: int
-            A value in {0, ..., n_boxes}, with 'n_boxes' representing no push.
-        control: int
-            A value in {0, ..., n_controls-1} for joystick control.
-        look: int
-            A value in {0, ..., n_boxes}, with 'n_boxes' representing no box in
-            sight.
+        Additional key to 'push' and 'look':
+        'control': int
+            Value in {0, ..., n_controls-1} for joystick movement.
+        If 'push' is attempted, both 'control' and 'look' are set accordingly.
 
         """
         action = int(action)
-        if action<self.n_boxes:
-            return {
-                'push': action, 'control': 0,
-                'look': action if self.use_vision else self.n_boxes,
-            }
-        action -= self.n_boxes
-        if self.use_vision:
-            control, look = divmod(action, self.n_boxes+1)
-        else:
-            control, look = action, self.n_boxes
+        n_look = self.n_boxes+1 if self.use_vision else 1
+
+        push = self.n_boxes
+        control, look = divmod(action, n_look)
+        if not self.use_vision:
+            look = self.n_boxes
+
+        if action==self.n_controls*n_look: # 'push' action
+            control = 0
+            if self.agent.pos in self.arena.boxes:
+                push = self.arena.boxes.index(self.agent.pos)
+            if self.use_vision:
+                look = push
         return {
             'push': self.n_boxes, 'control': control, 'look': look,
         }

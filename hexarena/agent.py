@@ -18,8 +18,6 @@ class BaseAgent:
     ----
     time_cost:
         Cost of each time step. Usually non-negative to encourage engagement.
-    push_cost:
-        Cost of pushing the button to open the food box.
     vis_field:
         A number in (0, 1] specifying the size of visual field for integrating
         color cues. For example `integrate_area=0.5` means a random patch of
@@ -31,11 +29,9 @@ class BaseAgent:
     def __init__(self,
         *,
         time_cost: float = 0.,
-        push_cost: float = 0.,
         vis_field: float|None = 0.8,
     ):
         self.time_cost = time_cost
-        self.push_cost = push_cost
         self.vis_field = vis_field
 
         self.state_space = Dict({})
@@ -43,11 +39,10 @@ class BaseAgent:
 
         self.param_bounds = {
             'time_cost': (0, np.inf),
-            'push_cost': (0, np.inf),
         }
 
     def __str__(self) -> str:
-        return "Agent with push cost {:g}".format(self.push_cost)
+        return "Agent with time cost {:g}".format(self.time_cost)
 
     def __repr__(self) -> str:
         return "{}({})".format(self.__class__.__name__, ', '.join([
@@ -59,7 +54,6 @@ class BaseAgent:
         return {
             '_target_': cls_name(self),
             'time_cost': self.time_cost,
-            'push_cost': self.push_cost,
             'vis_field': self.vis_field,
         }
 
@@ -67,26 +61,6 @@ class BaseAgent:
         r"""Resets the agent state."""
         if seed is not None:
             self.rng = np.random.default_rng(seed)
-
-    def interact(self, push: bool) -> float:
-        r"""Monkey acts for one step.
-
-        Args
-        ----
-        push:
-            Whether the monkey pushes the food box.
-
-        Returns
-        -------
-        reward:
-            Endogenous reward to the monkey, i.e. the summation of time cost and
-            push cost.
-
-        """
-        reward = -self.time_cost
-        if push:
-            reward -= self.push_cost
-        return reward
 
     def look(self, colors: Array) -> tuple[float, float]:
         r"""Returns the observation when looking at a color cue array.
