@@ -16,7 +16,6 @@ from .agent import BaseAgent, BanditAgent, ArenaAgent
 from .box import FoodBox
 from .color import get_cmap, get_cue_array
 from .alias import EnvParam, Figure, Axes, Artist, Array
-from .utils import get_food_avails
 
 
 class BaseForagingEnv(Env):
@@ -524,12 +523,16 @@ class ArenaForagingEnv(BaseForagingEnv):
         )]
         return agt_states
 
-    def extract_actions(self, block_data: dict) -> Array:
-        pushes, looks = self.extract_pushes_and_looks(block_data)
+    def extract_controls(self, block_data: dict) -> Array:
         controls = discretize_trajectory(
             block_data['t'], block_data['joystick'],
             resol=self.agent.joystick_resol, radius=1., edges=False,
         )
+        return controls
+
+    def extract_actions(self, block_data: dict) -> Array:
+        pushes, looks = self.extract_pushes_and_looks(block_data)
+        controls = self.extract_controls(block_data)
         if self.use_vision:
             actions = controls*(self.n_boxes+1)+looks+self.n_boxes
         else:

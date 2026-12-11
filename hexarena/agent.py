@@ -190,6 +190,7 @@ class ArenaAgent(BaseAgent):
         **kwargs,
     ):
         super().__init__(**kwargs)
+        assert arena_resol%2==0, "'arena_resol' should be an even number."
         self.arena_resol = arena_resol
         self.joystick_resol = joystick_resol
         self.move_price = move_price
