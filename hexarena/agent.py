@@ -1,7 +1,8 @@
+from pathlib import Path
+import pickle
 import numpy as np
-from collections.abc import Iterable
+from scipy.special import softmax
 from gymnasium.spaces import Discrete, Dict
-from jarvis.config import Config
 from jarvis.utils import cls_name
 
 from .arena import Arena
@@ -187,6 +188,7 @@ class ArenaAgent(BaseAgent):
         arena_resol: int = 2,
         joystick_resol: int = 1,
         move_price: float = 1.0,
+        move_probs: Path|str|Array|None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -197,6 +199,7 @@ class ArenaAgent(BaseAgent):
         self.arena = Arena(self.arena_resol)
         self.joystick = Arena(self.joystick_resol)
         self.n_boxes = self.arena.n_boxes
+        self.move_probs = self.get_move_probs(move_probs)
 
         self.state_space = Dict({
             'pos': Discrete(self.arena.n_tiles),
@@ -223,13 +226,23 @@ class ArenaAgent(BaseAgent):
         super().reset(seed)
         self.pos = 0
 
-    def _direction(self, end: int, start: int) -> float|None:
-        if end==start:
-            theta = None
+    def get_move_probs(self, move_probs: Path|str|Array|None = None) -> Array:
+        shape = (self.arena.n_tiles, self.joystick.n_tiles, self.arena.n_tiles)
+        if move_probs is None:
+            move_probs = np.empty(shape)
+            for i in range(shape[0]):
+                for a in range(shape[1]):
+                    xy = np.array(self.arena.anchors[i])+np.array(self.joystick.anchors[a])/self.arena_resol
+                    d2 = ((np.array(self.arena.anchors)-xy)**2).sum(axis=1)
+                    logits = -d2*self.arena_resol**2
+                    move_probs[i, a] = softmax(logits)
         else:
-            dx, dy = np.array(self.arena.anchors[end])-np.array(self.arena.anchors[start])
-            theta = np.arctan2(dy, dx)
-        return theta
+            if isinstance(move_probs, Path|str):
+                with open(move_probs, 'rb') as f:
+                    move_probs = pickle.load(f)['probs']
+            assert move_probs.shape==shape and np.all(move_probs>=0)
+            move_probs /= move_probs.sum(axis=2, keepdims=True)
+        return move_probs
 
     def decode_action(self, action: int) -> tuple[bool, int]:
         r"""Decodes action integer to interpretable variables.
@@ -289,6 +302,6 @@ class ArenaAgent(BaseAgent):
             Movement cost determined by `control`.
 
         """
-        # TODO update self.pos
+        self.pos = self.rng.choice(self.arena.n_tiles, p=self.move_probs[self.pos, control])
         move_cost = self.move_price*float((np.array(self.joystick.anchors[control])**2).sum()**0.5)
         return move_cost
