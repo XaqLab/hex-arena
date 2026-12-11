@@ -76,6 +76,7 @@ class Arena:
 
     def plot_mesh(self,
         ax: Axes,
+        box: bool = True,
     ) -> None:
         r"""Plots arena mesh.
 
@@ -83,6 +84,8 @@ class Arena:
         ----
         ax:
             Axis to plot on.
+        box:
+            Whether to plot food boxes.
 
         """
         _anchors = np.array(self.anchors)
@@ -91,10 +94,11 @@ class Arena:
             _anchors[_idxs, 0], _anchors[_idxs, 1],
             color='darkgray', linewidth=3, zorder=0
         )
-        ax.scatter(
-            _anchors[self.boxes, 0], _anchors[self.boxes, 1], s=120,
-            marker='o', facecolors='none', edgecolors='lime', linewidths=2,
-        )
+        if box:
+            ax.scatter(
+                _anchors[self.boxes, 0], _anchors[self.boxes, 1], s=120,
+                marker='o', facecolors='none', edgecolors='lime', linewidths=2,
+            )
 
         def append_seg(x, y, theta):
             segments.append(np.array([
@@ -167,6 +171,7 @@ class Arena:
     def plot_map(self,
         ax: Axes,
         vals: Array,
+        box: bool = True,
         door: bool = False,
         cmap: str = 'YlOrBr',
         vmin: float = 0,
@@ -182,6 +187,10 @@ class Arena:
             Axis to plot on.
         vals: (num_tiles,)
             An array containing non-negative values for each tile.
+        box:
+            Whether to plot food boxes.
+        door:
+            Whether to plot arena door in the monkey experiment.
         cmap, vmin, vmax:
             Color map and the extremum values.
         clabel:
@@ -207,7 +216,7 @@ class Arena:
         cmap = plt.get_cmap(cmap)
         if vmax is None:
             vmax = vals.max()
-        self.plot_mesh(ax)
+        self.plot_mesh(ax, box)
         if door:
             x = [np.cos(np.pi/3), 1]
             y = [-np.sin(np.pi/3), 0]
