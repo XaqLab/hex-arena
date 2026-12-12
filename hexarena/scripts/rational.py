@@ -1,30 +1,39 @@
 import yaml
-from itertools import product, permutations
+from itertools import product, combinations
 from jarvis.config import from_cli
 from irc import rational
+from irc.utils.env import TimeLimit
 
 from .. import STORE_DIR
-from .common import create_env
+from ..env import BanditForagingEnv, ArenaForagingEnv
 
 
 def main(
-    gamma: float = 1.,
-    arena_resol: int|None = None,
-    cue_in_state: bool = False,
+    arena_resol: int|None = 4,
+    joystick_resol: int = 2,
+    dt: float = 0.5,
+    use_vision: bool = True,
+    time_limit: float = 180.,
     spec_pth: str = 'rational.spec.yaml',
-    min_epoch: int|None = None,
+    min_epoch: int = 200,
     n_policies: int|None = None,
-    **kwargs,
 ):
-    r"""Trains rational policy by manager.
+    r"""Trains rational policies.
 
     Args
     ----
-    gamma, no_arena, cue_in_state:
-        Arguments of `create_env`.
-    bandit:
-        Whether to train for bandit environment or not. If ``True``, bandit
-        environment with Poisson boxes is used.
+    arena_resol:
+        Resolution of the arena, needs to be an even number. If ``None``, the
+        bandit version of the environment will be used.
+    joystick_resol:
+        Resolution of joystick control, only valid when `arena_resol` is not
+        ``None``.
+    dt:
+        Time step size in seconds.
+    use_vision:
+        Whether vision is used in observation.
+    time_limit:
+        Time limit of each episode, in seconds.
     spec_pth:
         Path to the yaml file that specifies the parameter grid.
     min_epoch:
@@ -33,43 +42,36 @@ def main(
         Number of rational policies to be trained in total.
 
     """
-    if gamma!=1:
-        raise NotImplementedError("Only exponential schedule is supported.")
-    cache_dir = STORE_DIR/'[{}][{}][gamma{}]'.format(
-        'bandit' if arena_resol is None else f'arena-{arena_resol}',
-        'visual' if cue_in_state else 'blind',
-        str(int(gamma)),
-    )
+    taus = [2, 4, 8] # place-holder
     if arena_resol is None:
-        env = create_env(gamma=gamma, no_arena=True, cue_in_state=cue_in_state)
+        env = BanditForagingEnv(taus, dt=dt, use_vision=use_vision)
+        cache_dir = STORE_DIR/'bandit.env_[dt{:.g}][{}]'.format(dt, 'V' if use_vision else 'B')
     else:
-        env = create_env(
-            gamma=gamma, no_arena=False, cue_in_state=cue_in_state,
-            env_kw={'arena': {'resol': arena_resol}},
+        control_model_pth = STORE_DIR/f'movement.control_[arena{arena_resol}][joystick{joystick_resol}][dt{dt}].pkl'
+        assert control_model_pth.exists(), f"Movement control model unavailable ({control_model_pth})"
+        env = ArenaForagingEnv(
+            taus, dt=dt, use_vision=use_vision, agent={
+                'arena_resol': arena_resol, 'joystick_resol': joystick_resol,
+                'move_probs': control_model_pth,
+            },
         )
+        cache_dir = STORE_DIR/f'arena.env_[arena{arena_resol}][joystick{joystick_resol}][dt{dt}]'
+
     with open(STORE_DIR/spec_pth, 'r') as f:
         spec = yaml.safe_load(f)
-    taus = spec.pop('taus', [15., 21., 35.])
-    assert len(taus)==env.n_boxes, f"Expect {env.n_boxes} different tau values."
     params = []
-    for perm in permutations(range(env.n_boxes)):
-        for i in range(env.n_boxes):
-            env.boxes[i].tau = taus[perm[i]]
-            if arena_resol is None:
-                for push_cost in spec['push_cost']:
-                    env.agent.push_cost = push_cost
-                    params.append(env.get_param())
-            else:
-                for push_cost, turn_price, move_price, center_cost in product(
-                    spec['push_cost'], spec['turn_price'], spec['move_price'], spec['center_cost'],
-                ):
-                    env.agent.push_cost = push_cost
-                    env.agent.turn_price = turn_price
-                    env.agent.move_price = move_price
-                    env.agent.center_cost = center_cost
-                    params.append(env.get_param())
+    for taus, alpha, kappa, move_price in product(
+        combinations(spec['taus'], 3), spec['alpha'], spec['kappa'], spec['move_price']
+    ):
+        env.taus = taus
+        for box in env.boxes:
+            box.alpha = alpha
+            box.kappa = kappa
+        env.agent.move_price = move_price
+        params.append(env.get_param())
     rational(
-        env, params, belief_mode='none', seeds=spec['seed'],
+        TimeLimit(env, int(time_limit/dt)), params,
+        belief_mode='none', seeds=spec['seed'],
         gammas=spec['gamma'], ent_coefs=spec['ent_coef'],
         min_epoch=min_epoch, n_policies=n_policies,
         cache_dir=cache_dir, show_summary=True,
