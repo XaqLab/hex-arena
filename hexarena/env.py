@@ -196,11 +196,22 @@ class BaseForagingEnv(Env):
         return observation, info
 
     def get_param(self) -> EnvParam:
-        return np.array([*self.taus, *self.agent.get_param()])
+        param = [*self.taus]
+        for param_name in self.boxes[0].param_names:
+            if param_name!='tau':
+                param.append(getattr(self.boxes[0], param_name))
+        param += [*self.agent.get_param()]
+        return np.array(param)
 
     def set_param(self, param) -> None:
-        self.taus = np.array(param[:3])
-        self.agent.set_param(param[3:])
+        self.taus = np.array(param[:self.n_boxes])
+        k = self.n_boxes
+        for param_name in self.boxes[0].param_names:
+            if param_name!='tau':
+                for box in self.boxes:
+                    setattr(box, param_name, param[k])
+                k += 1
+        self.agent.set_param(param[k:])
 
     @staticmethod
     def _idx2perm(k: int, n: int) -> list[int]:

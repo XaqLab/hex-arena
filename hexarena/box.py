@@ -39,8 +39,6 @@ class FoodBox:
         alpha: float = 1.,
         *,
         cue_type: str = 'qual',
-        # cue_in_state: bool = True,
-        # tau_in_state: bool = False,
         dt: float = 1.,
         reward: float = 10.,
         kappa: float = 0.1,
@@ -64,6 +62,7 @@ class FoodBox:
 
         self.param_bounds = {
             'tau': (0, np.inf),
+            'alpha': (0, np.inf),
             'kappa': (0, np.inf),
         }
 
@@ -81,12 +80,33 @@ class FoodBox:
         }
 
     @property
+    def tau(self) -> float:
+        return self._tau
+    @tau.setter
+    def tau(self, val):
+        self._tau = float(val)
+
+    @property
+    def alpha(self) -> float:
+        return self._alpha
+    @alpha.setter
+    def alpha(self, val):
+        self._alpha = float(val)
+
+    @property
+    def kappa(self) -> float:
+        return self._kappa
+    @kappa.setter
+    def kappa(self, val):
+        self._kappa = float(val)
+
+    @property
     def param_names(self) -> list[str]:
         return sorted(self.param_bounds.keys())
 
     def get_param(self) -> EnvParam:
         r"""Returns box parameters."""
-        param = [getattr(self, param_name) for param_name in self.param_names]
+        param = np.array([getattr(self, param_name) for param_name in self.param_names])
         return param
 
     def set_param(self, param) -> None:
