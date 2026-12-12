@@ -508,21 +508,21 @@ class ArenaForagingEnv(BaseForagingEnv):
 
         """
         action = int(action)
-        n_look = self.n_boxes+1 if self.use_vision else 1
+        n = self.n_boxes+1 if self.use_vision else 1
 
         push = self.n_boxes
-        control, look = divmod(action, n_look)
+        control, look = divmod(action, n)
         if not self.use_vision:
             look = self.n_boxes
 
-        if action==self.n_controls*n_look: # 'push' action
+        if action==self.n_controls*n: # 'push' action
             control = 0
             if self.agent.pos in self.arena.boxes:
                 push = self.arena.boxes.index(self.agent.pos)
             if self.use_vision:
                 look = push
         return {
-            'push': self.n_boxes, 'control': control, 'look': look,
+            'push': push, 'control': control, 'look': look,
         }
 
     def step(self, action: int) -> tuple[dict, float, bool, bool, dict]:
@@ -548,9 +548,7 @@ class ArenaForagingEnv(BaseForagingEnv):
     def extract_actions(self, block_data: dict) -> Array:
         pushes, looks = self.extract_pushes_and_looks(block_data)
         controls = self.extract_controls(block_data)
-        if self.use_vision:
-            actions = controls*(self.n_boxes+1)+looks+self.n_boxes
-        else:
-            actions = controls+self.n_boxes
-        actions[pushes<self.n_boxes] = pushes[pushes<self.n_boxes]
+        n = self.n_boxes+1 if self.use_vision else 1
+        actions = controls*n+(looks if self.self.use_vision else 0)
+        actions[pushes<self.n_boxes] = self.n_controls*n
         return actions
